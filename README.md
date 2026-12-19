@@ -1,10 +1,12 @@
-<img width="1920" height="1080" alt="Screenshot_2026-12-19_07_55_04" src="https://github.com/user-attachments/assets/a8dee0ca-b095-4cb5-b84e-b6a364af7f11" />
-<img width="1920" height="1080" alt="Screenshot_2026-12-19_07_55_01" src="https://github.com/user-attachments/assets/53ed9308-fb75-4095-9e5d-d7dd8c4b628c" />
-<img width="1920" height="1080" alt="Screenshot_2026-12-19_07_54_46" src="https://github.com/user-attachments/assets/8d4f0632-b520-4ca1-ac83-1dde14fba171" />
-<img width="1920" height="1080" alt="Screenshot_2026-12-19_07_54_44" src="https://github.com/user-attachments/assets/43854ef5-4d05-41a9-805d-37dee21a98e4" />
-<img width="1920" height="1080" alt="Screenshot_2026-12-19_07_54_41" src="https://github.com/user-attachments/assets/e3ac0a6d-01ab-4ebe-8e01-d030a1555601" />
-<img width="1920" height="1080" alt="Screenshot_2026-12-19_07_54_38" src="https://github.com/user-attachments/assets/7028a263-3a9d-428d-9f9e-cf4337bc89a1" />
-<img width="1920" height="1080" alt="Screenshot_2026-12-19_07_54_20" src="https://github.com/user-attachments/assets/0ee3c031-cb8a-406b-bb00-9c55e0a422ff" />
+<img width="1920" height="1080" alt="Screenshot_2026-12-19_08_58_54" src="https://github.com/user-attachments/assets/a6848b00-675a-485a-bd5f-64ae60a0bf48" />
+<img width="1920" height="1080" alt="Screenshot_2026-12-19_08_58_50" src="https://github.com/user-attachments/assets/c0d4e9ce-56a5-403a-a912-faf522aa9c8f" />
+<img width="1920" height="1080" alt="Screenshot_2026-12-19_08_58_48" src="https://github.com/user-attachments/assets/98136675-272c-43d4-830a-ae5f23e05801" />
+<img width="1920" height="1080" alt="Screenshot_2026-12-19_08_58_46" src="https://github.com/user-attachments/assets/6b821a82-a2c0-4222-a667-4b09dd0eede3" />
+<img width="1920" height="1080" alt="Screenshot_2026-12-19_08_58_43" src="https://github.com/user-attachments/assets/6242e073-8c35-4c57-a205-900e5c7c2f1e" />
+<img width="1920" height="1080" alt="Screenshot_2026-12-19_08_58_14" src="https://github.com/user-attachments/assets/bbe6503e-32be-4b79-ac54-0bcb2273a021" />
+<img width="1920" height="1080" alt="Screenshot_2026-12-19_08_58_08" src="https://github.com/user-attachments/assets/7711c5d4-3e5e-43df-8053-6d030dfe8463" />
+<img width="1920" height="1080" alt="Screenshot_2026-12-19_08_58_06" src="https://github.com/user-attachments/assets/d28d2ca4-9d6a-4fba-aae4-3a5f231f82fa" />
+
 
 
 install by typing in your terminal on kali linux
