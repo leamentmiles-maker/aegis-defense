@@ -17,6 +17,11 @@ DEFAULTS = {
     "last_feed": 0,
     "excludes": [],
     "max_size_mb": 64,
+    # self-update
+    "update_manifest": "",
+    "update_channel": "stable",
+    "auto_self_update": False,
+    "update_check_h": 24,
 }
 
 

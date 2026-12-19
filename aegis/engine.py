@@ -75,11 +75,13 @@ class Engine:
             hits.append({"path": path, "label": "feed signature", "severity": THREAT, "sha256": sha})
             return hits
 
+        # EICAR self-test detection (raw string + fallback marker)
         try:
-            if size <= 4096:
+            if size <= 8192:
                 with open(path, "rb") as fh:
                     raw = fh.read()
-                if EICAR.encode("utf-8") in raw:
+                if (EICAR.encode("utf-8") in raw or
+                        b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE" in raw):
                     hits.append({"path": path, "label": "EICAR test file",
                                  "severity": THREAT, "sha256": sha})
                     return hits

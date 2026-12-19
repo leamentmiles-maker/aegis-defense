@@ -2,11 +2,13 @@
 import collections
 import os
 import queue
+import sys
 import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from . import updater
 from .config import load_cfg, save_cfg
 from .engine import Engine, RTGuard, ScanJob
 from .feeds import update_all
@@ -30,6 +32,16 @@ def _attach_context(tv, handler):
     tv.bind("<Control-Button-1>", handler)
 
 
+def _fmt_ts(ts):
+    try:
+        ts = int(ts)
+        if ts <= 0:
+            return "-"
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+    except Exception:
+        return "-"
+
+
 class RestoreWindow(tk.Toplevel):
     def __init__(self, app):
         super().__init__(app.root)
@@ -40,8 +52,17 @@ class RestoreWindow(tk.Toplevel):
         self.minsize(760, 440)
         self.transient(app.root)
         self._build()
+        self._apply_tags()
         self.refresh()
         self._raise()
+
+    def _apply_tags(self):
+        c = self.app.col
+        self.tv.tag_configure("threat", foreground=c["bad"], font=("TkDefaultFont", 10, "bold"))
+        self.tv.tag_configure("suspect", foreground=c["warn"])
+        self.tv.tag_configure("note", foreground=c["warn"])
+        self.tv.tag_configure("good", foreground=c["good"])
+        self.tv.tag_configure("dim", foreground=c["dim"])
 
     def _raise(self):
         try:
@@ -131,7 +152,7 @@ class RestoreWindow(tk.Toplevel):
             self.tv.delete(i)
         rows = self.quar.rows()
         for r in rows:
-            self.tv.insert("", "end", iid=str(r["id"]),
+            self.tv.insert("", "end", iid=str(r["id"]), tags=("threat",),
                            values=(r["id"], r["name"], human(r["size"]),
                                    r["label"] or "-", r["added"]))
         try:
@@ -218,8 +239,8 @@ class RestoreWindow(tk.Toplevel):
         try:
             ensure_dirs()
             p = BASE / f"selftest-{int(time.time())}.txt"
-            p.write_text(EICAR)
-            qid = self.quar.vault(p, "self-test")
+            p.write_text(EICAR, encoding="utf-8")
+            qid = self.quar.vault(p, "self-test.txt")
             dest = self.quar.restore(qid)
             self.refresh()
             self.app.after_restore()
@@ -249,10 +270,12 @@ class AegisApp:
         self.ticks = 0
         self._after_id = None
         self._feed_after = None
+        self._self_update_after = None
         self._vault_sig = None
         self._vault_dirty = False
         self._restore_win = None
         self._url_busy = False
+        self.restart_required = False
         self.col = THEMES.get(self.cfg.get("theme", "midnight"), THEMES["midnight"])
 
         self.guard = RTGuard(engine=self.engine, db=self.db, cfg=self.cfg,
@@ -281,8 +304,11 @@ class AegisApp:
         self.refresh_sigs()
         self.refresh_intel()
         self.refresh_logs()
+        self._refresh_update_status()
+        self._refresh_backups()
         self.root.after(1200, self._blocklist_loop)
         self.root.after(2500, self._feed_loop)
+        self.root.after(4000, self._self_update_loop)
 
     def _rt_callback(self, hit):
         try:
@@ -367,9 +393,20 @@ class AegisApp:
         s.configure("TEntry", fieldbackground=c["card"], foreground=c["fg"])
         s.configure("TCombobox", fieldbackground=c["card"], foreground=c["fg"])
         s.configure("TProgressbar", background=c["acc"])
-        for tv in (self.tv_all, self.tv_quar, self.tv_sigs, self.tv_intel, self.tv_logs,
-                   self.tv_scan, self.tv_alert, self.tv_urls):
-            self.safe(self.tag, tv, "threat", foreground=c["bad"])
+
+        tv_list = [self.tv_all, self.tv_quar, self.tv_sigs, self.tv_intel, self.tv_logs,
+                   self.tv_scan, self.tv_alert, self.tv_urls, self.tv_backups]
+        if getattr(self, "_restore_win", None) is not None:
+            try:
+                if self._restore_win.winfo_exists():
+                    tv_list.append(self._restore_win.tv)
+                    self._restore_win._apply_tags()
+            except Exception:
+                pass
+        for tv in tv_list:
+            self.safe(self.tag, tv, "threat", foreground=c["bad"],
+                      font=("TkDefaultFont", 10, "bold"))
+            self.safe(self.tag, tv, "suspect", foreground=c["warn"])
             self.safe(self.tag, tv, "note", foreground=c["warn"])
             self.safe(self.tag, tv, "good", foreground=c["good"])
             self.safe(self.tag, tv, "dim", foreground=c["dim"])
@@ -405,14 +442,15 @@ class AegisApp:
         self.tab_protect = ttk.Frame(self.nb, padding=PAD)
         self.tab_sigs = ttk.Frame(self.nb, padding=PAD)
         self.tab_intel = ttk.Frame(self.nb, padding=PAD)
+        self.tab_updates = ttk.Frame(self.nb, padding=PAD)
         self.tab_logs = ttk.Frame(self.nb, padding=PAD)
         self.tab_settings = ttk.Frame(self.nb, padding=PAD)
         for frame, label in (
             (self.tab_dash, "Dashboard"), (self.tab_all, "All files"),
             (self.tab_scan, "Scan"), (self.tab_quar, "Quarantine"),
             (self.tab_protect, "Protection"), (self.tab_sigs, "Signatures"),
-            (self.tab_intel, "Threat intel"), (self.tab_logs, "Logs"),
-            (self.tab_settings, "Settings"),
+            (self.tab_intel, "Threat intel"), (self.tab_updates, "Updates"),
+            (self.tab_logs, "Logs"), (self.tab_settings, "Settings"),
         ):
             self.nb.add(frame, text=label)
 
@@ -427,6 +465,7 @@ class AegisApp:
         self._build_protect()
         self._build_sigs()
         self._build_intel()
+        self._build_updates()
         self._build_logs()
         self._build_settings()
 
@@ -468,6 +507,7 @@ class AegisApp:
         _attach_context(self.tv_sigs, self._sigs_context)
         _attach_context(self.tv_intel, self._intel_context)
         _attach_context(self.tv_logs, self._logs_context)
+        _attach_context(self.tv_backups, self._backups_context)
 
     def _popup(self, event, tv, builder):
         iid = tv.identify_row(event.y)
@@ -484,24 +524,18 @@ class AegisApp:
         def build(menu):
             sel = [int(i) for i in self.tv_quar.selection()]
             if sel:
-                menu.add_command(
-                    label=f"Restore {len(sel)} selected",
-                    command=self.restore_selected)
-                menu.add_command(
-                    label=f"Delete {len(sel)} selected permanently",
-                    command=self.delete_selected_quar)
+                menu.add_command(label=f"Restore {len(sel)} selected",
+                                 command=self.restore_selected)
+                menu.add_command(label=f"Delete {len(sel)} selected permanently",
+                                 command=self.delete_selected_quar)
                 menu.add_separator()
             menu.add_command(label="Restore all", command=self.restore_all)
-            menu.add_command(label="Delete ALL in quarantine",
-                             command=self.delete_all_quar)
+            menu.add_command(label="Delete ALL in quarantine", command=self.delete_all_quar)
             menu.add_separator()
-            menu.add_command(label="Open restore folder",
-                             command=self.open_restore_dir)
-            menu.add_command(label="Open vault folder",
-                             command=lambda: open_folder(QUAR))
+            menu.add_command(label="Open restore folder", command=self.open_restore_dir)
+            menu.add_command(label="Open vault folder", command=lambda: open_folder(QUAR))
             menu.add_separator()
-            menu.add_command(label="Open restore window…",
-                             command=self.open_restore_window)
+            menu.add_command(label="Open restore window…", command=self.open_restore_window)
         self._popup(event, self.tv_quar, build)
 
     def _all_context(self, event):
@@ -515,8 +549,7 @@ class AegisApp:
                 menu.add_separator()
                 menu.add_command(label="Open containing folder",
                                  command=self.open_selected_folder)
-                menu.add_command(label="Copy path",
-                                 command=self.copy_selected_path)
+                menu.add_command(label="Copy path", command=self.copy_selected_path)
                 menu.add_separator()
             menu.add_command(label="Refresh", command=self.refresh_all)
             menu.add_command(label="Reset all stats", command=self.reset_stats)
@@ -529,8 +562,7 @@ class AegisApp:
                                  command=self.quarantine_selected_scan)
                 menu.add_command(label="Open containing folder",
                                  command=self.open_selected_scan_folder)
-                menu.add_command(label="Copy path",
-                                 command=self.copy_selected_scan_path)
+                menu.add_command(label="Copy path", command=self.copy_selected_scan_path)
                 menu.add_separator()
             menu.add_command(label="Choose folder…", command=self.choose_folder)
             menu.add_command(label="Choose file…", command=self.choose_file)
@@ -553,11 +585,9 @@ class AegisApp:
     def _sigs_context(self, event):
         def build(menu):
             if self.tv_sigs.selection():
-                menu.add_command(label="Delete selected signatures",
-                                 command=self.del_sig)
+                menu.add_command(label="Delete selected signatures", command=self.del_sig)
                 menu.add_separator()
-            menu.add_command(label="Delete ALL signatures",
-                             command=self.clear_all_sigs)
+            menu.add_command(label="Delete ALL signatures", command=self.clear_all_sigs)
             menu.add_command(label="Refresh", command=self.refresh_sigs)
             menu.add_command(label="Update feeds", command=self.update_feeds)
         self._popup(event, self.tv_sigs, build)
@@ -574,6 +604,17 @@ class AegisApp:
             menu.add_command(label="Open log folder",
                              command=lambda: open_folder(LOG_PATH.parent))
         self._popup(event, self.tv_logs, build)
+
+    def _backups_context(self, event):
+        def build(menu):
+            if self.tv_backups.selection():
+                menu.add_command(label="Rollback to this backup",
+                                 command=self._rollback_selected)
+                menu.add_separator()
+            menu.add_command(label="Refresh backups", command=self._refresh_backups)
+            menu.add_command(label="Open backups folder",
+                             command=lambda: open_folder(updater.BACKUP_DIR))
+        self._popup(event, self.tv_backups, build)
 
     def _build_dash(self):
         f = self.tab_dash
@@ -700,7 +741,7 @@ class AegisApp:
         ttk.Checkbutton(f, text="Watch Downloads, Desktop and Documents",
                         variable=self.var_rt, command=self.toggle_rt).pack(anchor="w", pady=8)
         self.var_auto = tk.BooleanVar(value=bool(self.cfg.get("auto_quarantine")))
-        ttk.Checkbutton(f, text="Auto-quarantine confirmed threats (scan hits are always vaulted)",
+        ttk.Checkbutton(f, text="Auto-quarantine confirmed threats (scan threats are always vaulted)",
                         variable=self.var_auto,
                         command=self.toggle_auto).pack(anchor="w", pady=8)
         self.var_upd = tk.BooleanVar(value=bool(self.cfg.get("auto_update")))
@@ -740,6 +781,54 @@ class AegisApp:
             f, ("ref", "vendor", "product", "title"),
             (190, 170, 190, 420), (0, 0, 0, 1), 1)
 
+    def _build_updates(self):
+        f = self.tab_updates
+
+        top = ttk.Frame(f)
+        top.grid(row=0, column=0, sticky="ew")
+        ttk.Label(top, text="Program updates", style="Head.TLabel").pack(side="left")
+        self.restart_btn = ttk.Button(top, text="Restart to apply",
+                                      command=self._restart_app, state="disabled")
+        self.restart_btn.pack(side="right")
+
+        info = ttk.Frame(f)
+        info.grid(row=1, column=0, sticky="ew", pady=(10, 6))
+        ttk.Label(info, text=f"Current version: {VERSION}",
+                  style="Big.TLabel").pack(anchor="w")
+        self.upd_status = ttk.Label(info, text="", style="Sub.TLabel")
+        self.upd_status.pack(anchor="w")
+
+        cfgrow = ttk.Frame(f)
+        cfgrow.grid(row=2, column=0, sticky="ew", pady=6)
+        ttk.Label(cfgrow, text="Manifest URL").pack(side="left")
+        self.e_manifest = ttk.Entry(cfgrow)
+        self.e_manifest.insert(0, self.cfg.get("update_manifest") or "")
+        self.e_manifest.pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Label(cfgrow, text="Channel").pack(side="left")
+        self.var_channel = tk.StringVar(value=self.cfg.get("update_channel", "stable"))
+        ttk.Combobox(cfgrow, textvariable=self.var_channel, values=updater.CHANNELS,
+                     width=8, state="readonly").pack(side="left", padx=(6, 0))
+
+        bar = ttk.Frame(f)
+        bar.grid(row=3, column=0, sticky="ew", pady=6)
+        ttk.Button(bar, text="Check for update",
+                   command=self._check_update).pack(side="left")
+        ttk.Button(bar, text="Install update",
+                   command=self._install_update).pack(side="left", padx=6)
+        ttk.Button(bar, text="Update feeds now",
+                   command=self.update_feeds).pack(side="left", padx=6)
+        ttk.Button(bar, text="Refresh backups",
+                   command=self._refresh_backups).pack(side="right")
+
+        self.upd_notes = ttk.Label(f, text="", style="Sub.TLabel",
+                                   wraplength=1150, justify="left")
+        self.upd_notes.grid(row=4, column=0, sticky="w", pady=(6, 4))
+
+        ttk.Label(f, text="Backups (rollback points)",
+                  style="Sub.TLabel").grid(row=5, column=0, sticky="w", pady=(10, 4))
+        self.tv_backups = self._grid_table(
+            f, ("when", "version", "path"), (180, 100, 700), (0, 0, 1), 6)
+
     def _build_logs(self):
         f = self.tab_logs
         bar = ttk.Frame(f)
@@ -762,10 +851,17 @@ class AegisApp:
                           width=22, state="readonly")
         cb.pack(side="left", padx=8)
         cb.bind("<<ComboboxSelected>>", lambda e: self.apply_theme(self.var_theme.get()))
+
         ttk.Label(f, text=f"Config: {BASE / 'config.json'}", style="Sub.TLabel").pack(anchor="w")
         ttk.Label(f, text=f"Restore dir: {RESTORE_DIR}", style="Sub.TLabel").pack(anchor="w")
         ttk.Label(f, text=f"Vault dir: {QUAR}", style="Sub.TLabel").pack(anchor="w")
         ttk.Label(f, text=f"sudo available: {have_sudo()}", style="Sub.TLabel").pack(anchor="w")
+
+        self.var_auto_self = tk.BooleanVar(value=bool(self.cfg.get("auto_self_update")))
+        ttk.Checkbutton(f, text="Automatically check for program self-updates",
+                        variable=self.var_auto_self,
+                        command=self.toggle_auto_self).pack(anchor="w", pady=(10, 2))
+
         ttk.Button(f, text="Open data folder",
                    command=lambda: open_folder(BASE)).pack(anchor="w", pady=12)
         ttk.Button(f, text="Reset dashboard stats",
@@ -774,6 +870,151 @@ class AegisApp:
                    command=self.donate).pack(anchor="w")
         ttk.Label(f, text=DONATE_URL, style="Sub.TLabel").pack(anchor="w", pady=4)
 
+    # ---------------- updates ----------------
+    def _set_update_status(self, msg):
+        self.safe(self.upd_status.configure, text=msg)
+
+    def _refresh_update_status(self):
+        state = updater.load_state()
+        bits = [f"Last check: {_fmt_ts(state.get('last_check', 0))}",
+                f"Last update: {_fmt_ts(state.get('last_update', 0))}"]
+        if state.get("installed_version"):
+            bits.append(f"Installed: {state['installed_version']}")
+        self._set_update_status(" · ".join(bits))
+
+    def _refresh_backups(self):
+        for i in self.tv_backups.get_children():
+            self.tv_backups.delete(i)
+        for b in reversed(updater.list_backups()):
+            self.tv_backups.insert("", "end",
+                                   values=(_fmt_ts(b.get("ts", 0)),
+                                           b.get("version", "-"),
+                                           b.get("path", "-")))
+
+    def _check_update(self):
+        url = self.e_manifest.get().strip()
+        channel = self.var_channel.get() or "stable"
+        self.cfg["update_manifest"] = url
+        self.cfg["update_channel"] = channel
+        save_cfg(self.cfg)
+        if not url:
+            self._set_update_status("Set a manifest URL first.")
+            return
+        self._set_update_status("Checking for update…")
+        self.run_task(lambda: updater.check_for_update(url, channel),
+                      done=self._check_update_done, fail=self._check_update_fail)
+
+    def _check_update_done(self, info):
+        state = updater.load_state()
+        state["last_check"] = now()
+        updater.save_state(state)
+        if info.get("newer"):
+            self._set_update_status(
+                f"Update available: {info['remote']} (current {info['current']})")
+        else:
+            self._set_update_status(
+                f"Up to date ({VERSION}). Remote is {info['remote']}.")
+        self.upd_notes.configure(text=info.get("notes") or "")
+        self._refresh_update_status()
+
+    def _check_update_fail(self, err):
+        self._set_update_status(f"Check failed: {err}")
+
+    def _install_update(self):
+        url = self.e_manifest.get().strip()
+        channel = self.var_channel.get() or "stable"
+        if not url:
+            self._set_update_status("Set a manifest URL first.")
+            return
+        if not messagebox.askyesno(
+                APP,
+                "Download and install the latest version?\n"
+                "A backup of the current version is kept so you can roll back."):
+            return
+        self._set_update_status("Downloading and installing…")
+        self.run_task(lambda: updater.perform_update(url, channel),
+                      done=self._install_done, fail=self._install_fail)
+
+    def _install_done(self, res):
+        if res.get("up_to_date"):
+            self._set_update_status(f"Already up to date ({VERSION}).")
+            return
+        self.restart_required = True
+        self.restart_btn.configure(state="normal")
+        self._set_update_status(
+            f"Installed {res.get('to')} (was {res.get('from')}). Restart required.")
+        self.db.log("INFO", "Self-update", f"{res.get('from')} -> {res.get('to')}")
+        self._refresh_backups()
+        self._refresh_update_status()
+
+    def _install_fail(self, err):
+        self._set_update_status(f"Update failed: {err}")
+        self.db.log("ERROR", "Self-update failed", str(err))
+
+    def _rollback_selected(self):
+        sel = self.tv_backups.selection()
+        if not sel:
+            return
+        vals = self.tv_backups.item(sel[0], "values")
+        path = vals[2] if vals else ""
+        if not path:
+            return
+        if not messagebox.askyesno(
+                APP,
+                f"Rollback to this backup?\n\n{path}\n\n"
+                "The current program files will be replaced. Restart after rollback."):
+            return
+        self._set_update_status("Rolling back…")
+        self.run_task(lambda: updater.rollback(path),
+                      done=self._rollback_done, fail=self._install_fail)
+
+    def _rollback_done(self, res):
+        self.restart_required = True
+        self.restart_btn.configure(state="normal")
+        self._set_update_status(f"Rollback complete from {res.get('restored_from')}. "
+                                "Restart required.")
+        self.db.log("INFO", "Rollback", str(res.get("restored_from")))
+        self._refresh_update_status()
+
+    def _restart_app(self):
+        try:
+            self.db.conn.close()
+        except Exception:
+            pass
+        self.guard.halt()
+        python = sys.executable
+        os.execv(python, [python] + sys.argv)
+
+    def toggle_auto_self(self):
+        self.cfg["auto_self_update"] = bool(self.var_auto_self.get())
+        save_cfg(self.cfg)
+
+    def _self_update_loop(self):
+        if self.closing:
+            return
+        if self.cfg.get("auto_self_update"):
+            url = self.cfg.get("update_manifest") or ""
+            if url:
+                channel = self.cfg.get("update_channel", "stable")
+                self.run_task(lambda: updater.check_for_update(url, channel),
+                              done=self._auto_check_done, fail=lambda e: None)
+        hours = max(1, int(self.cfg.get("update_check_h", 24)))
+        self._self_update_after = self.root.after(hours * 3600 * 1000,
+                                                  self._self_update_loop)
+
+    def _auto_check_done(self, info):
+        state = updater.load_state()
+        state["last_check"] = now()
+        updater.save_state(state)
+        if info.get("newer"):
+            self.db.log("INFO", "Update available",
+                        f"{info['current']} -> {info['remote']}")
+            self._set_update_status(
+                f"Update available: {info['remote']} (current {info['current']})")
+            self.upd_notes.configure(text=info.get("notes") or "")
+        self._refresh_update_status()
+
+    # ---------------- refreshers ----------------
     def refresh_dash(self):
         c = self.db.counts()
         for key in self.card:
@@ -787,11 +1028,13 @@ class AegisApp:
         for i in self.tv_all.get_children():
             self.tv_all.delete(i)
         for r in self.db.files():
-            if r["status"] == "bad":
+            sev = (r["severity"] or "").upper()
+            status = (r["status"] or "").lower()
+            if sev == THREAT or status == "bad":
                 tag = "threat"
-            elif r["status"] == "note":
-                tag = "note"
-            elif r["status"] == "clean":
+            elif sev == SUSPECT or status == "note":
+                tag = "suspect"
+            elif status == "clean":
                 tag = "good"
             else:
                 tag = "dim"
@@ -803,7 +1046,7 @@ class AegisApp:
         for i in self.tv_alert.get_children():
             self.tv_alert.delete(i)
         for r in self.db.detections():
-            tag = "threat" if r["severity"] == THREAT else "note"
+            tag = "threat" if r["severity"] == THREAT else "suspect"
             try:
                 label = self.engine.describe(
                     r["path"], [(r["reason"] or "", "", r["severity"])])
@@ -820,7 +1063,7 @@ class AegisApp:
             if r["verdict"] == THREAT:
                 tag = "threat"
             elif r["verdict"] == SUSPECT:
-                tag = "note"
+                tag = "suspect"
             else:
                 tag = "good"
             self.tv_urls.insert("", "end", tags=(tag,),
@@ -846,7 +1089,7 @@ class AegisApp:
         for i in self.tv_sigs.get_children():
             self.tv_sigs.delete(i)
         for r in self.db.sigs():
-            tag = "threat" if (r.get("severity") or THREAT) == THREAT else "note"
+            tag = "threat" if (r.get("severity") or THREAT) == THREAT else "suspect"
             self.tv_sigs.insert("", "end", iid=str(r["id"]), tags=(tag,),
                                 values=(r["id"], r["name"], r["pattern"],
                                         r["kind"], r.get("severity") or THREAT, r["source"]))
@@ -862,10 +1105,11 @@ class AegisApp:
         for i in self.tv_logs.get_children():
             self.tv_logs.delete(i)
         for r in self.db.logs():
-            tag = "threat" if r["level"] == "ERROR" else "note" if r["level"] == "WARN" else "dim"
+            tag = "threat" if r["level"] == "ERROR" else "suspect" if r["level"] == "WARN" else "dim"
             self.tv_logs.insert("", "end", tags=(tag,),
                                 values=(r["ts"], r["level"], r["event"], r["detail"]))
 
+    # ---------------- actions ----------------
     def reset_stats(self):
         if not messagebox.askyesno(APP, "Clear all counters, file history and logs?\n"
                                         "Quarantine, signatures and intel are kept."):
@@ -887,8 +1131,8 @@ class AegisApp:
     def _block_done(self, n):
         if n:
             self.safe(self.block_note.configure,
-                      text=f"Blocklist: {n} hosts · updated {now()}")
-            self.say(f"Blocklist refreshed: {n} hosts")
+                      text=f"Blocklist: {n} indicators · updated {now()}")
+            self.say(f"Blocklist refreshed: {n} indicators")
         else:
             self._block_failed("empty response")
 
@@ -1022,13 +1266,20 @@ class AegisApp:
 
     def _feeds_done(self, out):
         self.engine.load_sigs()
+        self.engine.rep.refresh_blocklist()
         self.refresh_intel()
         self.refresh_sigs()
         self.refresh_dash()
         hashes = out.get("hashes", 0)
         kev = out.get("kev", 0)
+        extra = []
+        for k in ("feodo", "sslbl", "threatfox"):
+            v = out.get(k)
+            if isinstance(v, int):
+                extra.append(f"{k}={v}")
         self.safe(self.intel_note.configure,
-                  text=f"Updated — {kev} CVEs, {hashes} new hashes")
+                  text=f"Updated — {kev} CVEs, {hashes} new hashes"
+                       + (", " + ", ".join(extra) if extra else ""))
         self.say(f"Intel refreshed: {kev} CVEs, {hashes} hashes")
 
     def _feeds_failed(self, err):
@@ -1079,8 +1330,9 @@ class AegisApp:
             self.say("Stopping scan…")
 
     def _hit(self, path, name, severity):
+        """Scan hit handler. THREATs are ALWAYS quarantined automatically."""
         label = name or ""
-        tag = "threat" if severity == THREAT else "note"
+        tag = "threat" if severity == THREAT else "suspect"
         try:
             self.db.record_file(
                 path, "bad" if severity == THREAT else "note",
@@ -1091,16 +1343,18 @@ class AegisApp:
             try:
                 qid = self.quar.vault(path, os.path.basename(path), THREAT)
                 self._vault_dirty = True
-                self.tv_scan.insert("", "end", tags=(tag,),
+                self.tv_scan.insert("", "end", tags=("threat",),
                                     values=(path, f"quarantined #{qid}",
                                             severity, label))
                 return
             except Exception as e:
                 self.db.log("ERROR", "Vault failed", f"{path}: {e}")
+                self.tv_scan.insert("", "end", tags=("threat",),
+                                    values=(path, "flagged (vault failed)",
+                                            severity, label))
+                return
         self.tv_scan.insert("", "end", tags=(tag,),
-                            values=(path,
-                                    "flagged" if severity == THREAT else "advisory",
-                                    severity, label))
+                            values=(path, "advisory", severity, label))
 
     def _scan_done(self, gen, threats, notes, errors):
         if gen != self.gen:
@@ -1292,16 +1546,26 @@ class AegisApp:
     def eicar_test(self):
         ensure_dirs()
         p = BASE / "eicar-test.txt"
-        p.write_text(EICAR)
+        p.write_text(EICAR, encoding="utf-8")
         hits = self.engine.scan_file(str(p))
         if hits:
             first = hits[0]
-            self.safe(self.rt_note.configure,
-                      text=f"Self-test: detected {first['label']} "
-                           f"({first['severity']})")
-            self.say("EICAR detected — signatures are live")
+            qid = None
+            try:
+                qid = self.quar.vault(str(p), "eicar-test.txt", THREAT)
+                self._vault_dirty = True
+                self.refresh_vault()
+                self.refresh_dash()
+            except Exception as e:
+                self.db.log("ERROR", "EICAR vault failed", str(e))
+            msg = f"Self-test: detected {first['label']}"
+            if qid:
+                msg += f" -> quarantined #{qid}"
+            self.safe(self.rt_note.configure, text=msg, foreground=self.col["bad"])
+            self.say(msg)
         else:
-            self.safe(self.rt_note.configure, text="Self-test: no detection")
+            self.safe(self.rt_note.configure, text="Self-test: no detection",
+                      foreground=self.col["warn"])
             self.say("EICAR missed")
 
     def _pump(self):
@@ -1352,9 +1616,10 @@ class AegisApp:
         self.refresh_alerts()
         if severity == THREAT:
             self.engine.rep.remember_file(path, label)
-            if self.cfg.get("auto_quarantine"):
+            qid = None
+            if self.cfg.get("auto_quarantine", True):
                 try:
-                    self.quar.vault(path, os.path.basename(path), THREAT)
+                    qid = self.quar.vault(path, os.path.basename(path), THREAT)
                     self._vault_dirty = True
                     self.refresh_vault()
                 except Exception as e:
@@ -1362,14 +1627,13 @@ class AegisApp:
             messagebox.showwarning(
                 APP,
                 f"{label}\n\n{path}\n\n"
-                + ("Moved to quarantine." if self.cfg.get("auto_quarantine")
-                   else "Left in place."))
+                + (f"Moved to quarantine #{qid}." if qid else "Left in place."))
 
     def on_close(self):
         self.closing = True
         self.alive = False
         self.guard.halt()
-        for aid in (self._after_id, self._feed_after):
+        for aid in (self._after_id, self._feed_after, self._self_update_after):
             if aid:
                 self.safe(self.root.after_cancel, aid)
         self.db.log("INFO", "Stop", "window closed")

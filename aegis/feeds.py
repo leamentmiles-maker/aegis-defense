@@ -1,12 +1,15 @@
-"""Keyless-first threat feeds."""
+"""Keyless-first threat feeds (expanded sources)."""
 import json
 import re
 
-from .util import THREAT, get_text, now
+from .util import THREAT, get_text, now, post_json
 
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 OPENPHISH_URL = "https://openphish.com/feed.txt"
 BAZAAR_HOST = "mb-api.abuse.ch"
+FEODO_URL = "https://feodotracker.abuse.ch/downloads/ipblocklist.txt"
+SSLBL_URL = "https://sslbl.abuse.ch/blacklist/sslblacklist.csv"
+THREATFOX_API = "https://threatfox-api.abuse.ch/api/v1/"
 
 HASH_MIRRORS = (
     "https://raw.githubusercontent.com/romainmarcoux/malicious-hash/main/full-hash-sha256-aa.txt",
@@ -115,9 +118,95 @@ def pull_bazaar(db, limit=40000):
     return len(rows)
 
 
+def pull_feodo(db, limit=5000):
+    """Feodo Tracker botnet C2 IP blocklist (keyless)."""
+    raw = get_text(FEODO_URL, timeout=60).decode("utf-8", "replace")
+    added = 0
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        ip = line.split()[0]
+        if not ip:
+            continue
+        if "." not in ip and ":" not in ip:
+            continue
+        db.add_vuln("ip: " + ip, "feodo", "Feodo C2 IP",
+                    "https://feodotracker.abuse.ch/browse/")
+        added += 1
+        if added >= limit:
+            break
+    db.log("INFO", "Feed feodo", f"{added} C2 IPs")
+    return added
+
+
+def pull_sslbl(db, limit=5000):
+    """SSLBL malicious TLS certificate SHA1s (keyless CSV)."""
+    raw = get_text(SSLBL_URL, timeout=60).decode("utf-8", "replace")
+    added = 0
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(",")
+        if len(parts) < 2:
+            continue
+        sha1 = parts[1].strip().lower()
+        if len(sha1) != 40:
+            continue
+        reason = parts[2].strip() if len(parts) > 2 else "SSL blacklist"
+        db.add_vuln("cert: " + sha1, "sslbl", reason,
+                    "https://sslbl.abuse.ch/blacklist/")
+        added += 1
+        if added >= limit:
+            break
+    db.log("INFO", "Feed sslbl", f"{added} bad certs")
+    return added
+
+
+def pull_threatfox(db, limit=2000):
+    """ThreatFox IOC API (keyless POST) for the last 1 day."""
+    try:
+        data = post_json(THREATFOX_API, {"query": "get_iocs", "days": 1}, timeout=60)
+    except Exception as e:
+        db.log("WARN", "ThreatFox failed", str(e))
+        return 0
+    iocs = data.get("data") or []
+    added = 0
+    for ioc in iocs:
+        if added >= limit:
+            break
+        t = (ioc.get("ioc_type") or "").lower()
+        v = ioc.get("ioc") or ""
+        if not v:
+            continue
+        note = ioc.get("malware_printable") or "ThreatFox IOC"
+        ref = ioc.get("reference") or "https://threatfox.abuse.ch/browse/"
+        if t == "url":
+            db.add_vuln("url: " + v, "threatfox", note, ref)
+        elif t == "domain":
+            db.add_vuln("domain: " + v, "threatfox", note, ref)
+        elif t == "ip:port":
+            db.add_vuln("ip: " + v, "threatfox", note, ref)
+        elif t == "sha256_hash":
+            db.add_sig("ThreatFox IOC", v.lower(), "sha256", "threatfox", THREAT)
+        else:
+            continue
+        added += 1
+    db.log("INFO", "Feed threatfox", f"{added} IOCs")
+    return added
+
+
 def update_all(db):
     out = {}
-    for name, fn in (("kev", pull_kev), ("urlhaus", pull_urlhaus), ("hashes", pull_bazaar)):
+    for name, fn in (
+        ("kev", pull_kev),
+        ("urlhaus", pull_urlhaus),
+        ("hashes", pull_bazaar),
+        ("feodo", pull_feodo),
+        ("sslbl", pull_sslbl),
+        ("threatfox", pull_threatfox),
+    ):
         try:
             out[name] = fn(db)
         except Exception as e:

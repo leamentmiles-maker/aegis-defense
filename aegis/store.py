@@ -214,17 +214,32 @@ class Quarantine:
         return row["n"] if row else 0
 
     def vault(self, path, name=None, severity=THREAT):
+        """Move a file into quarantine after verifying the copy."""
         path = os.path.abspath(str(path))
+        if not os.path.isfile(path):
+            raise FileNotFoundError(path)
         name = name or os.path.basename(path)
         sha = hash_file(path)
+        st = os.stat(path)
         blob = unique(os.path.join(QUAR, name))
         shutil.copy2(path, blob)
+        if hash_file(blob) != sha:
+            try:
+                os.remove(blob)
+            except OSError:
+                pass
+            raise ValueError("vault copy verification failed")
         cur = self.db.q(
             "INSERT INTO vault (sha256, name, blob, orig_path, orig_mode, label, status, size, added) "
             "VALUES (?,?,?,?,?,?,?,?,?)",
-            (sha, name, blob, path, os.stat(path).st_mode, severity, "vaulted",
-             os.path.getsize(path), int(time.time())))
-        self.db.log("WARN", "Vault", f"#{cur.lastrowid} {path}")
+            (sha, name, blob, path, st.st_mode, severity, "vaulted",
+             st.st_size, int(time.time())))
+        try:
+            if os.path.abspath(blob) != os.path.abspath(path):
+                os.remove(path)
+        except OSError as e:
+            self.db.log("WARN", "Vault remove original failed", f"{path}: {e}")
+        self.db.log("WARN", "Vault", f"#{cur.lastrowid} {path} -> {blob}")
         return cur.lastrowid
 
     def place(self, qid, dest_dir=RESTORE_DIR):

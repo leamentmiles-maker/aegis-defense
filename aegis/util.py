@@ -1,5 +1,6 @@
 """Shared paths, constants and small helpers."""
 import hashlib
+import json as _json
 import os
 import subprocess
 import sys
@@ -9,7 +10,7 @@ import webbrowser
 from pathlib import Path
 
 APP = "aegis"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 THREAT = "THREAT"
 SUSPECT = "SUSPECT"
@@ -28,7 +29,7 @@ RESTORE_DIR = Path.home() / "aegis-restored"
 LOG_PATH = BASE / "aegis.log"
 
 DONATE_URL = "https://buy.stripe.com/9B64gz2sAffF1w2dyO4ko02"
-EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+EICAR = r"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 
 TICK_MS = 200
 VAULT_REFRESH_TICKS = 25
@@ -189,6 +190,10 @@ def hash_file(path, chunk=1 << 20):
     return h.hexdigest()
 
 
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
 def unique(path):
     if not os.path.exists(path):
         return path
@@ -212,6 +217,16 @@ def get_text(url, timeout=30):
     req = urllib.request.Request(url, headers={"User-Agent": f"{APP}/{VERSION}"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
+
+
+def post_json(url, payload, timeout=30, headers=None):
+    data = _json.dumps(payload).encode("utf-8")
+    hdrs = {"Content-Type": "application/json", "User-Agent": f"{APP}/{VERSION}"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, data=data, headers=hdrs, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return _json.loads(r.read().decode("utf-8", "replace"))
 
 
 def open_folder(path):

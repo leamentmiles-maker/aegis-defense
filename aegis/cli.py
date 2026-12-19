@@ -3,6 +3,7 @@ import argparse
 import os
 import sys
 
+from . import updater
 from .config import load_cfg, save_cfg
 from .engine import Engine
 from .feeds import update_all
@@ -37,6 +38,19 @@ def main(argv):
     p_key = sub.add_parser("set-key", help="optional abuse.ch Auth-Key")
     p_key.add_argument("key")
 
+    p_cu = sub.add_parser("check-update", help="check for a program self-update")
+    p_cu.add_argument("--manifest", default="")
+    p_cu.add_argument("--channel", default="stable")
+
+    p_su = sub.add_parser("self-update", help="download and install a self-update")
+    p_su.add_argument("--manifest", default="")
+    p_su.add_argument("--channel", default="stable")
+
+    sub.add_parser("list-backups", help="list rollback backups")
+
+    p_rb = sub.add_parser("rollback", help="rollback to a backup")
+    p_rb.add_argument("path", nargs="?")
+
     args = ap.parse_args(argv)
     ensure_dirs()
     cfg = load_cfg()
@@ -47,7 +61,8 @@ def main(argv):
         except Exception as e:
             print(f"GUI failed to load: {type(e).__name__}: {e}", file=sys.stderr)
             print("Text commands still work: scan, check-url, list, restore, delete, "
-                  "purge-quarantine, blocklist, update-feeds", file=sys.stderr)
+                  "purge-quarantine, blocklist, update-feeds, check-update, "
+                  "self-update, rollback, list-backups", file=sys.stderr)
             return 1
         gui_main()
         return 0
@@ -77,7 +92,7 @@ def main(argv):
                     print(f"{h['severity']:<7} {h['path']}  ({h['label']})")
                     if h["severity"] == THREAT:
                         qid = quar.vault(h["path"], os.path.basename(h["path"]), THREAT)
-                        print(f"        -> vault #{qid}")
+                        print(f"        -> quarantined #{qid}")
         print(f"\n{total} hit(s)")
         return 0 if total == 0 else 1
 
@@ -123,6 +138,46 @@ def main(argv):
 
     if args.cmd == "update-feeds":
         print(update_all(db))
+        return 0
+
+    if args.cmd == "check-update":
+        url = args.manifest or cfg.get("update_manifest") or ""
+        channel = args.channel or cfg.get("update_channel") or "stable"
+        try:
+            info = updater.check_for_update(url, channel)
+        except Exception as e:
+            print(f"error: {e}")
+            return 1
+        print(f"current: {info['current']}  remote: {info['remote']}  "
+              f"newer: {info['newer']}")
+        if info.get("notes"):
+            print(info["notes"])
+        return 0 if info["newer"] else 2
+
+    if args.cmd == "self-update":
+        url = args.manifest or cfg.get("update_manifest") or ""
+        channel = args.channel or cfg.get("update_channel") or "stable"
+        try:
+            res = updater.perform_update(url, channel,
+                                         progress=lambda m: print(f"[*] {m}"))
+        except Exception as e:
+            print(f"error: {e}")
+            return 1
+        print(res)
+        return 0
+
+    if args.cmd == "list-backups":
+        for b in updater.list_backups():
+            print(f"{b.get('ts')}  v{b.get('version')}  {b.get('path')}")
+        return 0
+
+    if args.cmd == "rollback":
+        try:
+            res = updater.rollback(args.path)
+        except Exception as e:
+            print(f"error: {e}")
+            return 1
+        print(res)
         return 0
 
     ap.print_help()

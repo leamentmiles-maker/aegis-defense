@@ -18,25 +18,35 @@ class Reputation:
         self.db = db
         self.cfg = cfg or {}
         self._host_blocklist = set()
+        self._ip_blocklist = set()
+        self._cert_blocklist = set()
 
     def refresh_blocklist(self):
-        hosts = set()
+        """Rebuild blocklists from vulns table (hosts, IPs, certs)."""
+        hosts, ips, certs = set(), set(), set()
         try:
             rows = self.db.many("SELECT url FROM vulns")
             for r in rows:
                 u = str(r["url"] or "")
                 if u.startswith("url: "):
-                    u = u[5:]
-                try:
-                    h = urlsplit(u).hostname
-                    if h:
-                        hosts.add(h.lower())
-                except Exception:
-                    pass
+                    try:
+                        h = urlsplit(u[5:]).hostname
+                        if h:
+                            hosts.add(h.lower())
+                    except Exception:
+                        pass
+                elif u.startswith("domain: "):
+                    hosts.add(u[8:].strip().lower())
+                elif u.startswith("ip: "):
+                    ips.add(u[4:].strip())
+                elif u.startswith("cert: "):
+                    certs.add(u[6:].strip().lower())
         except Exception:
             pass
         self._host_blocklist = hosts
-        return len(hosts)
+        self._ip_blocklist = ips
+        self._cert_blocklist = certs
+        return len(hosts | ips | certs)
 
     def score(self, url):
         parts = urlsplit(url)
@@ -61,6 +71,9 @@ class Reputation:
         if host and host.lower() in self._host_blocklist:
             score += 25
             reasons.append("host in live blocklist")
+        if host and host in self._ip_blocklist:
+            score += 25
+            reasons.append("IP in live blocklist")
         if self.db.is_vuln("url: " + url):
             score += 40
             reasons.append("in local blocklist")
